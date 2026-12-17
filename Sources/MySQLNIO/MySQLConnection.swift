@@ -10,6 +10,7 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         database: String,
         password: String? = nil,
         tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
+        enforceTLS: Bool = false,
         serverHostname: String? = nil,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
@@ -40,6 +41,7 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                         database: database,
                         password: password,
                         tlsConfiguration: tlsConfiguration,
+                        enforceTLS: enforceTLS,
                         serverHostname: serverHostname,
                         done: done
                     )), sequence: sequence),

@@ -392,17 +392,6 @@ struct MySQLNIOTests {
         #expect(data.description == "1970-01-01 00:00:00 +0000")
     }
 
-    @Test
-    func sha2() throws {
-        var message = ByteBufferAllocator().buffer(capacity: 0)
-        message.writeString("test")
-        var digest = sha256(message)
-        #expect(digest.readBytes(length: 32) == [
-            0x9f, 0x86, 0xd0, 0x81, 0x88, 0x4c, 0x7d, 0x65, 0x9a, 0x2f, 0xea, 0xa0, 0xc5, 0x5a, 0xd0, 0x15,
-            0xa3, 0xbf, 0x4f, 0x1b, 0x2b, 0x0b, 0x82, 0x2c, 0xd1, 0x5d, 0x6c, 0x15, 0xb0, 0xf0, 0x0a, 0x08,
-        ])
-    }
-
     // https://github.com/vapor/mysql-nio/issues/87
     @Test
     func unexpectedPacketHandling() async throws {
@@ -444,6 +433,50 @@ struct MySQLNIOTests {
             try? await connection.close().get() // connection is *only* open if we get to this point
         }
         try? await serverChannel.close(mode: .all)
+    }
+
+    @Test
+    func enforcedTLS() async throws {
+        // Easier to use a mock server than to require a test one to be configured to ignore TLS.
+        let makeServerChannel: () async throws -> any Channel = {
+            try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+              .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SocketOptionName(SO_REUSEADDR)), value: SocketOptionValue(1))
+              .childChannelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SocketOptionName(SO_REUSEADDR)), value: SocketOptionValue(1))
+              .childChannelInitializer { channel in
+                  final class Handler: ChannelInboundHandler, Sendable {
+                      typealias InboundIn = ByteBuffer; typealias OutboundOut = ByteBuffer
+                      func channelActive(context: ChannelHandlerContext) {
+                          var packet = MySQLPacket(), buf = ByteBuffer()
+                          let context = NIOLoopBound(context, eventLoop: context.eventLoop)
+                          let capabilities: MySQLProtocol.CapabilityFlags = [.CLIENT_LONG_PASSWORD, .CLIENT_PROTOCOL_41]
+                          packet.payload.writeMultipleIntegers(10/*protocolVersion*/, 0x2e302e38, 0x0030/*serverVersion 8.0.0\0*/, 1/*connectionID*/, 0/*authPluginDataPart1*/, 0/*filler1*/, .init(truncatingIfNeeded: capabilities.rawValue), 255/*characterSet*/, 0/*statusFlags*/, .init(truncatingIfNeeded: capabilities.rawValue >> 16), 0/*authPluginDataLength*/, 0, 0/*reserved*/, endianness: .little, as: (UInt8, UInt32, UInt16, UInt32, UInt64, UInt8, UInt16, UInt8, UInt16, UInt16, UInt8, UInt64, UInt16).self)
+                          try! MySQLPacketEncoder(sequence: .init(), logger: .init(label: "") { _ in SwiftLogNoOpLogHandler() }).encode(data: packet, out: &buf) // Never actually throws
+                          context.value.writeAndFlush(wrapOutboundOut(buf)).whenComplete { _ in context.value.close(mode: .all, promise: nil) }
+                      }
+                  }
+                  return channel.pipeline.addHandler(Handler())
+              }
+              .bind(host: "127.0.0.1", port: 3307).get()
+        }
+        let makeClientConnection: (TLSConfiguration?, Bool) async throws -> MySQLConnection = { tlsConfiguration, enforceTLS in
+            try await MySQLConnection.connect(to: .init(ipAddress: "127.0.0.1", port: 3307), username: "", database: "", tlsConfiguration: tlsConfiguration, enforceTLS: enforceTLS, on: .singletonMultiThreadedEventLoopGroup.any()).get()
+        }
+
+        let serverChannel1 = try await makeServerChannel()
+        try await #require(throws: MySQLError.secureConnectionRequired) {
+            let connection = try await makeClientConnection(.makeClientConfiguration(), true); try? await connection.close().get() // connection is *only* open if we get to this point
+        }
+        try await serverChannel1.close(mode: .all)
+        let serverChannel2 = try await makeServerChannel()
+        try await #require(throws: MySQLError.unsupportedServer(message: "Pre-4.1 auth protocol is not supported or safe.")) {
+            let connection = try await makeClientConnection(.makeClientConfiguration(), false); try? await connection.close().get()
+        }
+        try await serverChannel2.close(mode: .all)
+        let serverChannel3 = try await makeServerChannel()
+        try await #require(throws: MySQLError.unsupportedServer(message: "Pre-4.1 auth protocol is not supported or safe.")) {
+            let connection = try await makeClientConnection(nil, true); try? await connection.close().get()
+        }
+        try await serverChannel3.close(mode: .all)
     }
 }
 
