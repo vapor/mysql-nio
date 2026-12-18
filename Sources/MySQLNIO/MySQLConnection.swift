@@ -14,6 +14,20 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
     ) -> EventLoopFuture<MySQLConnection> {
+      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, logger: logger, on: eventLoop)
+    }
+
+    public static func connect(
+        to socketAddress: SocketAddress,
+        username: String,
+        database: String,
+        password: String? = nil,
+        tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
+        enforceTLS: Bool,
+        serverHostname: String? = nil,
+        logger: Logger = .init(label: "codes.vapor.mysql"),
+        on eventLoop: any EventLoop
+    ) -> EventLoopFuture<MySQLConnection> {
         let sequence = MySQLPacketSequence()
         let done = eventLoop.makePromise(of: Void.self)
 
@@ -38,6 +52,7 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                             database: database,
                             password: password,
                             tlsConfiguration: tlsConfiguration,
+                            enforceTLS: enforceTLS,
                             serverHostname: serverHostname,
                             done: done
                         )), sequence: sequence),
