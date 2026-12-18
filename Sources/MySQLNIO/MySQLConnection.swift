@@ -10,7 +10,20 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         database: String,
         password: String? = nil,
         tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
-        enforceTLS: Bool = false,
+        serverHostname: String? = nil,
+        logger: Logger = .init(label: "codes.vapor.mysql"),
+        on eventLoop: any EventLoop
+    ) -> EventLoopFuture<MySQLConnection> {
+      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, logger: logger, on: eventLoop)
+    }
+
+    public static func connect(
+        to socketAddress: SocketAddress,
+        username: String,
+        database: String,
+        password: String? = nil,
+        tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
+        enforceTLS: Bool,
         serverHostname: String? = nil,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
