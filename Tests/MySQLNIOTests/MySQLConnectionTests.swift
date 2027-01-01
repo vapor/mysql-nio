@@ -27,6 +27,9 @@ struct MySQLConnectionTests {
                 let firstRow = try #require(await iterator.next())
                 #expect(firstRow.columns.count == 1)
                 #expect(String(buffer: try #require(firstRow.first?.bytes)) == "row1")
+                #expect(firstRow.first?.columnName == "name")
+                #expect(firstRow.first?.dataType == .varchar)
+                #expect(firstRow.makeRandomAccess()["name"] == firstRow.first)
 
                 let secondRow = try #require(await iterator.next())
                 #expect(secondRow.columns.count == 1)
@@ -60,6 +63,83 @@ struct MySQLConnectionTests {
         }
     }
 
+    @Test("Query without column metadata")
+    func queryWithoutColumnMetadata() async throws {
+        try await withTestMySQLServer { connection in
+            try await connection.query("test") { rows in
+                var iterator = rows.makeAsyncIterator()
+                let row = try #require(await iterator.next())
+                #expect(row.count == 4)
+                #expect(!row.isEmpty)
+
+                let cells = Array(row)
+                #expect(cells.count == 4)
+                #expect(cells.map(\.columnIndex) == [0, 1, 2, 3])
+                #expect(cells.allSatisfy { $0.columnName == nil && $0.dataType == nil && $0.format == .text })
+                #expect(String(buffer: try #require(cells[0].bytes)) == "abc")
+                #expect(cells[1].bytes == nil)
+                #expect(String(buffer: try #require(cells[2].bytes)) == "")
+                #expect(String(buffer: try #require(cells[3].bytes)) == "xyz")
+
+                let secondIndex = row.index(after: row.startIndex)
+                #expect(row[secondIndex] == cells[1])
+                #expect(row[row.index(row.startIndex, offsetBy: 3)] == cells[3])
+                #expect(row.index(row.startIndex, offsetBy: row.count) == row.endIndex)
+
+                let randomAccess = row.makeRandomAccess()
+                #expect(randomAccess.count == 4)
+                #expect(Array(randomAccess) == cells)
+                #expect(randomAccess["name"] == nil)
+                #expect(!randomAccess.contains("name"))
+
+                let secondRow = try #require(await iterator.next())
+                let secondCells = Array(secondRow)
+                #expect(secondCells.count == 4)
+                #expect(secondCells[0].bytes == nil)
+                #expect(String(buffer: try #require(secondCells[1].bytes)) == "")
+                #expect(String(buffer: try #require(secondCells[2].bytes)) == "x")
+                #expect(secondCells[3].bytes == nil)
+                #expect(try await iterator.next() == nil)
+            }
+        } server: { channel in
+            let queryPacket = try await channel.waitForOutboundWrite(as: ByteBuffer.self)
+            #expect(queryPacket.getBytes(at: queryPacket.readerIndex + 4, length: 1) == [0x03])
+            let header = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 1) { buffer in
+                buffer.writeEncodedInteger(4, strategy: .mySQL)
+                buffer.writeInteger(0, as: UInt8.self)
+            }
+            try await channel.writeInbound(header)
+            let row = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 2) { buffer in
+                buffer.writeLengthPrefixedString("abc", strategy: .mySQL)
+                buffer.writeInteger(0xFB, as: UInt8.self)
+                buffer.writeLengthPrefixedString("", strategy: .mySQL)
+                buffer.writeLengthPrefixedString("xyz", strategy: .mySQL)
+            }
+            try await channel.writeInbound(row)
+            let secondRow = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 3) { buffer in
+                buffer.writeInteger(0xFB, as: UInt8.self)
+                buffer.writeLengthPrefixedString("", strategy: .mySQL)
+                buffer.writeLengthPrefixedString("x", strategy: .mySQL)
+                buffer.writeInteger(0xFB, as: UInt8.self)
+            }
+            try await channel.writeInbound(secondRow)
+            let okPacket = OKPacket(
+                affectedRows: 0,
+                lastInsertID: 0,
+                serverStatus: [],
+                warningCount: 0,
+                info: "",
+                newSchema: nil,
+                updatedSettings: [:],
+                generalStateChange: false
+            )
+            let end = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 4) {
+                okPacket.write(to: &$0, capabilities: .baselineClientCapabilities)
+            }
+            try await channel.writeInbound(end)
+        }
+    }
+
     @Test("Row Error")
     func rowError() async throws {
         try await withTestMySQLServer { connection in
@@ -81,7 +161,6 @@ struct MySQLConnectionTests {
             #expect(queryString == "test")
             let resultsetMetadataPacket = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 1) { buffer in
                 buffer.writeEncodedInteger(1, strategy: .mySQL)  // column count
-                // TODO: Fix crash when there is no column definitions (i.e. when `metadata_follows = 0`)
                 buffer.writeInteger(1, as: UInt8.self)  // metadata follows
             }
             try await channel.writeInbound(resultsetMetadataPacket)
@@ -255,7 +334,6 @@ struct MySQLConnectionTests {
             #expect(queryString == "test")
             let resultsetMetadataPacket = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 1) { buffer in
                 buffer.writeEncodedInteger(1, strategy: .mySQL)  // column count
-                // TODO: Fix crash when there is no column definitions (i.e. when `metadata_follows = 0`)
                 buffer.writeInteger(1, as: UInt8.self)  // metadata follows
             }
             try await channel.writeInbound(resultsetMetadataPacket)
@@ -406,7 +484,6 @@ struct MySQLConnectionTests {
             #expect(queryString == "test")
             let resultsetMetadataPacket = NIOAsyncTestingChannel.makeMySQLPacket(sequenceID: 1) { buffer in
                 buffer.writeEncodedInteger(1, strategy: .mySQL)  // column count
-                // TODO: Fix crash when there is no column definitions (i.e. when `metadata_follows = 0`)
                 buffer.writeInteger(1, as: UInt8.self)  // metadata follows
             }
             try await channel.writeInbound(resultsetMetadataPacket)

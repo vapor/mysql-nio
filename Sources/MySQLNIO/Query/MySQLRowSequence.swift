@@ -31,7 +31,7 @@ extension MySQLRowSequence {
             try await self.base.next()
         }
 
-        public mutating func next(isolation actor: isolated (any Actor)?) async throws(any Error) -> Element? {
+        public mutating func next(isolation actor: isolated (any Actor)?) async throws -> Element? {
             try await self.base.next(isolation: actor)
         }
     }

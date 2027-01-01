@@ -156,7 +156,6 @@ extension NIOAsyncTestingChannel {
         #expect(queryString == query)
         let resultsetMetadataPacket = Self.makeMySQLPacket(sequenceID: 1) { buffer in
             buffer.writeEncodedInteger(columns.count, strategy: .mySQL)  // column count
-            // TODO: Fix crash when there is no column definitions (i.e. when `metadata_follows = 0`)
             buffer.writeInteger(1, as: UInt8.self)  // metadata follows
         }
         try await self.writeInbound(resultsetMetadataPacket)
