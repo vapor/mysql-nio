@@ -938,6 +938,7 @@ extension MySQLChannelHandler.StateMachine {
 
         @usableFromInline
         struct ColumnMetadata {
+            let columnCount: UInt64
             var columns: [ColumnDefinition] = []
             var lookupTable: [String: Int] = [:]
         }
@@ -1021,18 +1022,18 @@ extension MySQLChannelHandler.StateMachine {
                 }
                 if !self.capabilities.metadataFlagAvailable || metadataFollows {
                     if columnCount == 0 {
-                        self = .readingRows(columnMetadata: .init(), capabilities: self.capabilities)
+                        self = .readingRows(columnMetadata: .init(columnCount: columnCount), capabilities: self.capabilities)
                         return .succeedPromise(nil)
                     } else {
                         self = .awaitingColumnMetadata(
                             columnsRemaining: columnCount,
-                            columnMetadata: .init(),
+                            columnMetadata: .init(columnCount: columnCount),
                             capabilities: self.capabilities
                         )
                         return .doNothing
                     }
                 } else {
-                    self = .readingRows(columnMetadata: .init(), capabilities: self.capabilities)
+                    self = .readingRows(columnMetadata: .init(columnCount: columnCount), capabilities: self.capabilities)
                     return .succeedPromise(nil)
                 }
             case .awaitingColumnMetadata(let columnsRemaining, var columnMetadata):
@@ -1105,9 +1106,10 @@ extension MySQLChannelHandler.StateMachine {
                     self = .readingRows(columnMetadata: columnMetadata, capabilities: self.capabilities)
                     return .row(
                         MySQLRow(
-                            data: .init(columnCount: UInt64(columnMetadata.columns.count), bytes: packet),
+                            data: .init(columnCount: columnMetadata.columnCount, bytes: packet),
                             lookupTable: columnMetadata.lookupTable,
-                            columns: columnMetadata.columns
+                            columns: columnMetadata.columns,
+                            format: .text
                         )
                     )
                 }
