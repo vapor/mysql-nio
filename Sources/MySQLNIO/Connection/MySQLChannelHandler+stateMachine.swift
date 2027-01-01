@@ -227,7 +227,7 @@ extension MySQLChannelHandler {
         enum ReceivedResponseAction {
             case handshakeRespond(ByteBuffer, sslRequest: ByteBuffer?, statusFlags: ServerStatusFlags)
             case authRespond(ByteBuffer?)
-            // TODO: why can statusFlags be nil here? Shouldn't it always be present in the OK packet?
+            // Some successful commands, such as COM_STATISTICS, return a non-OK response without status flags.
             case succeedPromise(PendingCommand, DeadlineCallbackAction, nextCommand: PendingCommand?, statusFlags: ServerStatusFlags?)
             case succeedPromiseAndClose(PendingCommand, statusFlags: ServerStatusFlags?)
             case failPromise(PendingCommand, any Error)
@@ -500,7 +500,7 @@ extension MySQLChannelHandler {
                     state.connectedState.activeCommand = nil
                     self = .connected(state.connectedState)
                     return .failPromise(command, error)
-                case .noResultset:
+                case .noResultset(let statusFlags):
                     guard let command = state.connectedState.activeCommand else {
                         preconditionFailure("Cannot complete query without an active command")
                     }
@@ -522,14 +522,14 @@ extension MySQLChannelHandler {
                         guard let deadline = nextCommand.deadline else {
                             preconditionFailure("The command deadline cannot be nil when the command is sent.")
                         }
-                        return .succeedPromise(command, .reschedule(deadline), nextCommand: nextCommand, statusFlags: nil)
+                        return .succeedPromise(command, .reschedule(deadline), nextCommand: nextCommand, statusFlags: statusFlags)
                     } else {
                         if state.gracefulShutdownTriggered {
                             self = .closed(nil)
-                            return .succeedPromiseAndClose(command, statusFlags: nil)
+                            return .succeedPromiseAndClose(command, statusFlags: statusFlags)
                         } else {
                             self = .connected(state.connectedState)
-                            return .succeedPromise(command, .cancel, nextCommand: nil, statusFlags: nil)
+                            return .succeedPromise(command, .cancel, nextCommand: nil, statusFlags: statusFlags)
                         }
                     }
                 // MARK: - `MySQLRowSequence` related actions
@@ -548,7 +548,7 @@ extension MySQLChannelHandler {
                     state.connectedState.activeCommand = nil
                     self = .connected(state.connectedState)
                     return .doNothing
-                case .resultsetEnd:
+                case .resultsetEnd(let statusFlags):
                     guard case .query(let continuation) = state.connectedState.activeCommand?.kind else {
                         preconditionFailure("The active command must be a query command when receiving the end of the result set.")
                     }
@@ -567,14 +567,14 @@ extension MySQLChannelHandler {
                         guard let deadline = nextCommand.deadline else {
                             preconditionFailure("The command deadline cannot be nil when the command is sent.")
                         }
-                        return .finishRowSequence(.reschedule(deadline), nextCommand: nextCommand, statusFlags: nil)
+                        return .finishRowSequence(.reschedule(deadline), nextCommand: nextCommand, statusFlags: statusFlags)
                     } else {
                         if state.gracefulShutdownTriggered {
                             self = .closed(nil)
-                            return .finishRowSequenceAndClose(statusFlags: nil)
+                            return .finishRowSequenceAndClose(statusFlags: statusFlags)
                         } else {
                             self = .connected(state.connectedState)
-                            return .finishRowSequence(.cancel, nextCommand: nil, statusFlags: nil)
+                            return .finishRowSequence(.cancel, nextCommand: nil, statusFlags: statusFlags)
                         }
                     }
                 }
@@ -965,7 +965,7 @@ extension MySQLChannelHandler.StateMachine {
             /// Something went wrong while sending the query command or receiving column metadata
             case failPromise(any Error)
             /// The query was successful but no rows were returned (e.g. an `UPDATE` command)
-            case noResultset
+            case noResultset(ServerStatusFlags)
 
             // MARK: - `MySQLRowSequence` related actions
 
@@ -974,7 +974,7 @@ extension MySQLChannelHandler.StateMachine {
             /// Send an error to the query continuation and finish it
             case rowError(any Error)
             /// Finish the query continuation
-            case resultsetEnd
+            case resultsetEnd(ServerStatusFlags)
         }
 
         @usableFromInline
@@ -1003,7 +1003,7 @@ extension MySQLChannelHandler.StateMachine {
                         return .moreResultsExists
                     }
                     self = .done(result: nil, capabilities: self.capabilities)
-                    return .noResultset
+                    return .noResultset(okPacket.serverStatus)
                 }
                 guard let columnCount = packet.readEncodedInteger(as: UInt64.self, strategy: .mySQL) else {
                     let error = MySQLClientError.invalidPacket("Received an invalid Result Set Header Packet")
@@ -1088,7 +1088,7 @@ extension MySQLChannelHandler.StateMachine {
                         return .moreResultsExists
                     }
                     self = .done(result: nil, capabilities: self.capabilities)
-                    return .resultsetEnd
+                    return .resultsetEnd(eofPacket.serverStatus)
                 } else if packet.isOKPacket(capabilities: self.capabilities) {
                     guard let okPacket = try? OKPacket(from: &packet, capabilities: self.capabilities) else {
                         let error = MySQLClientError.invalidPacket("Received an invalid OK Packet")
@@ -1100,7 +1100,7 @@ extension MySQLChannelHandler.StateMachine {
                         return .moreResultsExists
                     }
                     self = .done(result: nil, capabilities: self.capabilities)
-                    return .resultsetEnd
+                    return .resultsetEnd(okPacket.serverStatus)
                 } else {
                     self = .readingRows(columnMetadata: columnMetadata, capabilities: self.capabilities)
                     return .row(
