@@ -50,6 +50,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
     var queue: CircularBuffer<MySQLCommandContext>
     let sequence: MySQLPacketSequence
     var commandState: CommandState
+    var closed = false
     
     init(logger: Logger, state: State, sequence: MySQLPacketSequence) {
         self.logger = logger
@@ -386,6 +387,11 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
     
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         let command = self.unwrapOutboundIn(data)
+        if self.closed {
+            command.promise.fail(MySQLError.closed)
+            promise?.succeed(())
+            return
+        }
         self.queue.append(command)
         self.sendEnqueuedCommandIfReady(context: context)
         promise?.succeed(())
@@ -488,6 +494,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
     }
     
     func channelInactive(context: ChannelHandlerContext) {
+        self.closed = true
         while let next = self.queue.popLast() {
             next.promise.fail(MySQLError.closed)
         }
